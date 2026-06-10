@@ -32,11 +32,65 @@
       <div class="chat-main">
         <div v-if="currentUser" class="chat-header">
           <el-avatar :src="currentUser.avatar" :size="40" />
-          <span class="chat-username">{{ currentUser.username }}</span>
+          <div class="header-user-info">
+            <span class="chat-username">{{ currentUser.username }}</span>
+            <div v-if="currentExchange" class="current-exchange-status">
+              <span class="status-dot" :class="currentExchange.status"></span>
+              <span class="status-text">{{ getStatusLabel(currentExchange.status) }}</span>
+            </div>
+          </div>
           <div class="header-actions">
-            <el-button type="primary" size="small" @click="showExchangeDialog = true">
+            <el-button v-if="!currentExchange" type="primary" size="small" @click="showExchangeDialog = true">
               <el-icon><Handshake /></el-icon>发起交换
             </el-button>
+          </div>
+        </div>
+
+        <div v-if="currentExchange && currentUserId" class="exchange-status-bar">
+          <div class="status-bar-content">
+            <div class="mini-progress">
+              <div
+                v-for="(s, idx) in progressStages"
+                :key="s.value"
+                class="mini-step"
+                :class="{
+                  done: getStageIndex(currentExchange.status) > idx,
+                  current: currentExchange.status === s.value
+                }"
+              >
+                <div class="mini-dot">
+                  <el-icon v-if="getStageIndex(currentExchange.status) > idx" size="12"><Check /></el-icon>
+                  <span v-else>{{ idx + 1 }}</span>
+                </div>
+              </div>
+              <div class="mini-line">
+                <div class="mini-fill" :style="{ width: getProgressPercent(currentExchange.status) }"></div>
+              </div>
+            </div>
+            <div class="status-action">
+              <span class="next-step-text">{{ getNextStepText() }}</span>
+              <template v-if="currentExchange.status === 'pending_accept' && currentExchange.partnerId === myId">
+                <el-button type="success" size="small" @click="acceptExchange" :loading="actionLoading">接受</el-button>
+                <el-button size="small" @click="rejectExchange" :loading="actionLoading">拒绝</el-button>
+              </template>
+              <template v-else-if="currentExchange.status !== 'completed' && currentExchange.status !== 'pending_confirm'">
+                <el-button type="primary" size="small" @click="goNextStage" :loading="actionLoading">
+                  {{ getNextButtonLabel() }}
+                </el-button>
+              </template>
+              <template v-else-if="currentExchange.status === 'pending_confirm'">
+                <el-button
+                  type="primary"
+                  size="small"
+                  @click="confirmExchange"
+                  :disabled="currentExchange.confirmedBy?.includes(myId)"
+                  :loading="actionLoading"
+                >
+                  {{ currentExchange.confirmedBy?.includes(myId) ? '已确认' : '确认完成' }}
+                  ({{ currentExchange.confirmedBy?.length || 0 }}/2)
+                </el-button>
+              </template>
+            </div>
           </div>
         </div>
 
@@ -100,7 +154,7 @@ import { messageAPI, skillAPI, exchangeAPI, authAPI } from '../api'
 import { useUserStore } from '../stores/user'
 import { ElMessage } from 'element-plus'
 import dayjs from 'dayjs'
-import { ChatDotRound, Promotion, Handshake } from '@element-plus/icons-vue'
+import { ChatDotRound, Promotion, Handshake, Check } from '@element-plus/icons-vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -121,6 +175,60 @@ const exchangeForm = ref({
   teachSkill: '',
   learnSkill: ''
 })
+const currentExchange = ref(null)
+const actionLoading = ref(false)
+
+const progressStages = [
+  { value: 'pending_accept', label: '待接受' },
+  { value: 'scheduling', label: '约时间' },
+  { value: 'learning', label: '学习中' },
+  { value: 'pending_confirm', label: '待确认' },
+  { value: 'completed', label: '已完成' }
+]
+
+const statusLabels = {
+  pending_accept: '待接受',
+  scheduling: '约时间',
+  learning: '学习中',
+  pending_confirm: '待双方确认',
+  completed: '已完成'
+}
+
+function getStatusLabel(status) {
+  return statusLabels[status] || status
+}
+
+function getStageIndex(status) {
+  return progressStages.findIndex(s => s.value === status)
+}
+
+function getProgressPercent(status) {
+  const idx = getStageIndex(status)
+  if (idx === -1) return '0%'
+  const percent = (idx / (progressStages.length - 1)) * 100
+  return `${percent}%`
+}
+
+function getNextButtonLabel() {
+  if (!currentExchange.value) return '下一步'
+  const nextMap = {
+    'scheduling': '开始学习',
+    'learning': '学习完成'
+  }
+  return nextMap[currentExchange.value.status] || '下一步'
+}
+
+function getNextStepText() {
+  if (!currentExchange.value) return ''
+  const stepTextMap = {
+    'pending_accept': currentExchange.value.partnerId === myId ? '对方发起了交换邀请' : '等待对方接受交换',
+    'scheduling': '和对方约定学习时间吧',
+    'learning': '正在学习中，加油！',
+    'pending_confirm': '双方确认完成后交换结束',
+    'completed': '交换已完成，去评价吧'
+  }
+  return stepTextMap[currentExchange.value.status] || ''
+}
 
 onMounted(async () => {
   await loadConversations()
@@ -144,6 +252,7 @@ async function loadConversations() {
 
 async function selectConversation(userId) {
   currentUserId.value = userId
+  currentExchange.value = null
   await loadMessages(userId)
   await loadConversations()
 
@@ -156,6 +265,17 @@ async function selectConversation(userId) {
   ])
   myTeachSkills.value = mySkills.data
   otherTeachSkills.value = otherSkills.data
+
+  await loadCurrentExchange(userId)
+}
+
+async function loadCurrentExchange(partnerId) {
+  try {
+    const res = await exchangeAPI.getCurrentExchange(partnerId)
+    currentExchange.value = res.data
+  } catch (e) {
+    currentExchange.value = null
+  }
 }
 
 async function loadMessages(userId) {
@@ -215,8 +335,65 @@ async function createExchange() {
     ElMessage.success('交换请求已发送')
     showExchangeDialog.value = false
     exchangeForm.value = { teachSkill: '', learnSkill: '' }
+    await loadCurrentExchange(currentUserId.value)
   } catch (e) {
-    ElMessage.error('发起失败')
+    ElMessage.error(e.message || '发起失败')
+  }
+}
+
+async function acceptExchange() {
+  if (!currentExchange.value) return
+  try {
+    actionLoading.value = true
+    await exchangeAPI.acceptExchange(currentExchange.value.id)
+    ElMessage.success('已接受交换')
+    await loadCurrentExchange(currentUserId.value)
+  } catch (e) {
+    ElMessage.error(e.message || '操作失败')
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+async function rejectExchange() {
+  if (!currentExchange.value) return
+  try {
+    actionLoading.value = true
+    await exchangeAPI.rejectExchange(currentExchange.value.id)
+    ElMessage.success('已拒绝交换')
+    currentExchange.value = null
+  } catch (e) {
+    ElMessage.error(e.message || '操作失败')
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+async function goNextStage() {
+  if (!currentExchange.value) return
+  try {
+    actionLoading.value = true
+    await exchangeAPI.nextStage(currentExchange.value.id)
+    ElMessage.success('已进入下一阶段')
+    await loadCurrentExchange(currentUserId.value)
+  } catch (e) {
+    ElMessage.error(e.message || '操作失败')
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+async function confirmExchange() {
+  if (!currentExchange.value) return
+  try {
+    actionLoading.value = true
+    await exchangeAPI.confirmExchange(currentExchange.value.id)
+    ElMessage.success('确认成功')
+    await loadCurrentExchange(currentUserId.value)
+  } catch (e) {
+    ElMessage.error(e.message || '确认失败')
+  } finally {
+    actionLoading.value = false
   }
 }
 </script>
@@ -330,11 +507,139 @@ async function createExchange() {
   border-bottom: 1px solid #eee;
 }
 
+.header-user-info {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .chat-username {
   font-weight: 600;
   font-size: 16px;
   color: #333;
+}
+
+.current-exchange-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #999;
+}
+
+.status-dot.pending_accept {
+  background: #fa8c16;
+}
+
+.status-dot.scheduling {
+  background: #1890ff;
+}
+
+.status-dot.learning {
+  background: #722ed1;
+}
+
+.status-dot.pending_confirm {
+  background: #eb2f96;
+}
+
+.status-dot.completed {
+  background: #52c41a;
+}
+
+.status-text {
+  font-size: 12px;
+  color: #666;
+}
+
+.header-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.exchange-status-bar {
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  padding: 12px 24px;
+  color: white;
+}
+
+.status-bar-content {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+}
+
+.mini-progress {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
   flex: 1;
+  max-width: 400px;
+  padding: 0 8px;
+}
+
+.mini-line {
+  position: absolute;
+  top: 7px;
+  left: 20px;
+  right: 20px;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.3);
+  z-index: 0;
+}
+
+.mini-fill {
+  height: 100%;
+  background: white;
+  transition: width 0.3s ease;
+  border-radius: 1px;
+}
+
+.mini-step {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.mini-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.3);
+  color: rgba(255, 255, 255, 0.8);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  font-size: 10px;
+  transition: all 0.3s;
+}
+
+.mini-step.done .mini-dot,
+.mini-step.current .mini-dot {
+  background: white;
+  color: #667eea;
+}
+
+.status-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.next-step-text {
+  font-size: 13px;
+  opacity: 0.9;
 }
 
 .messages-container {

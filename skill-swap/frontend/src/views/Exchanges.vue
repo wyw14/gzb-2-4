@@ -1,27 +1,55 @@
 <template>
   <div class="exchanges">
     <div class="card">
-      <h1 class="page-title">交换记录</h1>
+      <h1 class="page-title">交换进度看板</h1>
 
-      <div class="exchange-tabs">
-        <div class="tab" :class="{ active: activeTab === 'pending' }" @click="activeTab = 'pending'">
-          待确认 ({{ pendingExchanges.length }})
-        </div>
-        <div class="tab" :class="{ active: activeTab === 'completed' }" @click="activeTab = 'completed'">
-          已完成 ({{ completedExchanges.length }})
+      <div class="stage-filter">
+        <div
+          v-for="stage in stages"
+          :key="stage.value"
+          class="filter-tab"
+          :class="{ active: activeStage === stage.value }"
+          @click="activeStage = stage.value"
+        >
+          <span class="tab-name">{{ stage.label }}</span>
+          <span class="tab-count">({{ getStageCount(stage.value) }})</span>
         </div>
       </div>
 
-      <div v-if="activeTab === 'pending'" class="exchange-list">
-        <div v-for="exchange in pendingExchanges" :key="exchange.id" class="exchange-card">
+      <div class="exchange-list">
+        <div v-for="exchange in filteredExchanges" :key="exchange.id" class="exchange-card">
           <div class="exchange-header">
             <div class="exchange-users">
               <el-avatar :src="getUserAvatar(exchange.initiatorId)" :size="40" />
               <el-icon class="exchange-icon"><Switch /></el-icon>
               <el-avatar :src="getUserAvatar(exchange.partnerId)" :size="40" />
             </div>
-            <div class="exchange-status pending">
-              待确认 {{ exchange.confirmedBy.length }}/2
+            <div class="exchange-status" :class="exchange.status">
+              {{ getStatusLabel(exchange.status) }}
+            </div>
+          </div>
+
+          <div class="progress-bar">
+            <div
+              v-for="(s, idx) in progressStages"
+              :key="s.value"
+              class="progress-step"
+              :class="{
+                done: getStageIndex(exchange.status) > idx,
+                current: exchange.status === s.value
+              }"
+            >
+              <div class="step-dot">
+                <el-icon v-if="getStageIndex(exchange.status) > idx"><Check /></el-icon>
+                <span v-else>{{ idx + 1 }}</span>
+              </div>
+              <span class="step-label">{{ s.label }}</span>
+            </div>
+            <div class="progress-line">
+              <div
+                class="progress-fill"
+                :style="{ width: getProgressPercent(exchange.status) }"
+              ></div>
             </div>
           </div>
 
@@ -39,54 +67,42 @@
           <div class="exchange-footer">
             <span class="exchange-time">{{ formatTime(exchange.createdAt) }}</span>
             <div class="exchange-actions">
-              <el-button type="primary" @click="confirmExchange(exchange)" :disabled="exchange.confirmedBy.includes(myId)" :loading="confirmingId === exchange.id">
-                <el-icon><Check /></el-icon>
-                {{ exchange.confirmedBy.includes(myId) ? '已确认' : '确认完成' }}
-              </el-button>
+              <template v-if="exchange.status === 'pending_accept' && exchange.partnerId === myId">
+                <el-button type="success" @click="acceptExchange(exchange)" :loading="actioningId === exchange.id">
+                  <el-icon><Check /></el-icon>接受
+                </el-button>
+                <el-button @click="rejectExchange(exchange)" :loading="actioningId === exchange.id">
+                  <el-icon><Close /></el-icon>拒绝
+                </el-button>
+              </template>
+              <template v-else-if="exchange.status === 'pending_accept' && exchange.initiatorId === myId">
+                <el-button type="info" disabled>等待对方接受</el-button>
+              </template>
+              <template v-else-if="exchange.status !== 'completed' && exchange.status !== 'pending_confirm'">
+                <el-button type="primary" @click="goNextStage(exchange)" :loading="actioningId === exchange.id">
+                  <el-icon><ArrowRight /></el-icon>{{ getNextButtonLabel(exchange.status) }}
+                </el-button>
+              </template>
+              <template v-else-if="exchange.status === 'pending_confirm'">
+                <el-button type="primary" @click="confirmExchange(exchange)" :disabled="exchange.confirmedBy?.includes(myId)" :loading="actioningId === exchange.id">
+                  <el-icon><Check /></el-icon>
+                  {{ exchange.confirmedBy?.includes(myId) ? '已确认' : '确认完成' }}
+                  <span style="margin-left: 4px;">({{ exchange.confirmedBy?.length || 0 }}/2)</span>
+                </el-button>
+              </template>
+              <template v-else-if="exchange.status === 'completed'">
+                <el-button type="success" @click="showReviewDialog(exchange)" :disabled="hasReviewed(exchange)">
+                  <el-icon><Star /></el-icon>
+                  {{ hasReviewed(exchange) ? '已评价' : '去评价' }}
+                </el-button>
+              </template>
               <el-button @click="goToChat(exchange)">
                 <el-icon><ChatDotRound /></el-icon>联系对方
               </el-button>
             </div>
           </div>
         </div>
-        <el-empty v-if="pendingExchanges.length === 0" description="暂无待确认的交换" />
-      </div>
-
-      <div v-if="activeTab === 'completed'" class="exchange-list">
-        <div v-for="exchange in completedExchanges" :key="exchange.id" class="exchange-card">
-          <div class="exchange-header">
-            <div class="exchange-users">
-              <el-avatar :src="getUserAvatar(exchange.initiatorId)" :size="40" />
-              <el-icon class="exchange-icon"><Switch /></el-icon>
-              <el-avatar :src="getUserAvatar(exchange.partnerId)" :size="40" />
-            </div>
-            <div class="exchange-status completed">
-              ✅ 已完成
-            </div>
-          </div>
-
-          <div class="exchange-skills">
-            <div class="skill-col">
-              <span class="label">教授:</span>
-              <span v-for="skill in getMyTeachSkills(exchange)" :key="skill" class="skill-tag skill-teach">{{ skill }}</span>
-            </div>
-            <div class="skill-col">
-              <span class="label">学习:</span>
-              <span v-for="skill in getMyLearnSkills(exchange)" :key="skill" class="skill-tag skill-learn">{{ skill }}</span>
-            </div>
-          </div>
-
-          <div class="exchange-footer">
-            <span class="exchange-time">完成于 {{ formatTime(exchange.completedAt) }}</span>
-            <div class="exchange-actions">
-              <el-button type="success" @click="showReviewDialog(exchange)" :disabled="hasReviewed(exchange)">
-                <el-icon><Star /></el-icon>
-                {{ hasReviewed(exchange) ? '已评价' : '去评价' }}
-              </el-button>
-            </div>
-          </div>
-        </div>
-        <el-empty v-if="completedExchanges.length === 0" description="暂无已完成的交换" />
+        <el-empty v-if="filteredExchanges.length === 0" description="暂无交换记录" />
       </div>
     </div>
 
@@ -120,7 +136,7 @@ import { exchangeAPI, reviewAPI, authAPI } from '../api'
 import { useUserStore } from '../stores/user'
 import { ElMessage } from 'element-plus'
 import dayjs from 'dayjs'
-import { Switch, Check, ChatDotRound, Star } from '@element-plus/icons-vue'
+import { Switch, Check, ChatDotRound, Star, Close, ArrowRight } from '@element-plus/icons-vue'
 
 const router = useRouter()
 const userStore = useUserStore()
@@ -128,20 +144,65 @@ const myId = userStore.user?.id
 
 const exchanges = ref([])
 const users = ref({})
-const activeTab = ref('pending')
-const confirmingId = ref(null)
+const activeStage = ref('all')
+const actioningId = ref(null)
 const showReview = ref(false)
 const currentExchange = ref(null)
 const submitting = ref(false)
 const reviewForm = ref({ rating: 5, comment: '' })
 
-const pendingExchanges = computed(() =>
-  exchanges.value.filter(e => e.status === 'pending')
-)
+const stages = [
+  { value: 'all', label: '全部' },
+  { value: 'pending_accept', label: '待接受' },
+  { value: 'scheduling', label: '约时间' },
+  { value: 'learning', label: '学习中' },
+  { value: 'pending_confirm', label: '待双方确认' },
+  { value: 'completed', label: '已完成' }
+]
 
-const completedExchanges = computed(() =>
-  exchanges.value.filter(e => e.status === 'completed')
-)
+const progressStages = [
+  { value: 'pending_accept', label: '待接受' },
+  { value: 'scheduling', label: '约时间' },
+  { value: 'learning', label: '学习中' },
+  { value: 'pending_confirm', label: '待确认' },
+  { value: 'completed', label: '已完成' }
+]
+
+const filteredExchanges = computed(() => {
+  if (activeStage.value === 'all') {
+    return exchanges.value
+  }
+  return exchanges.value.filter(e => e.status === activeStage.value)
+})
+
+function getStageCount(stageValue) {
+  if (stageValue === 'all') return exchanges.value.length
+  return exchanges.value.filter(e => e.status === stageValue).length
+}
+
+function getStageIndex(status) {
+  return progressStages.findIndex(s => s.value === status)
+}
+
+function getProgressPercent(status) {
+  const idx = getStageIndex(status)
+  if (idx === -1) return '0%'
+  const percent = (idx / (progressStages.length - 1)) * 100
+  return `${percent}%`
+}
+
+function getStatusLabel(status) {
+  const stage = stages.find(s => s.value === status)
+  return stage?.label || status
+}
+
+function getNextButtonLabel(status) {
+  const nextMap = {
+    'scheduling': '开始学习',
+    'learning': '学习完成'
+  }
+  return nextMap[status] || '下一步'
+}
 
 onMounted(async () => {
   await loadExchanges()
@@ -149,7 +210,7 @@ onMounted(async () => {
 
 async function loadExchanges() {
   const res = await exchangeAPI.getExchanges()
-  exchanges.value = res.data
+  exchanges.value = res.data.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
 
   const userIds = new Set()
   exchanges.value.forEach(e => {
@@ -197,16 +258,55 @@ function formatTime(time) {
   return dayjs(time).format('YYYY-MM-DD HH:mm')
 }
 
+async function acceptExchange(exchange) {
+  try {
+    actioningId.value = exchange.id
+    await exchangeAPI.acceptExchange(exchange.id)
+    ElMessage.success('已接受交换')
+    await loadExchanges()
+  } catch (e) {
+    ElMessage.error(e.message || '操作失败')
+  } finally {
+    actioningId.value = null
+  }
+}
+
+async function rejectExchange(exchange) {
+  try {
+    actioningId.value = exchange.id
+    await exchangeAPI.rejectExchange(exchange.id)
+    ElMessage.success('已拒绝交换')
+    await loadExchanges()
+  } catch (e) {
+    ElMessage.error(e.message || '操作失败')
+  } finally {
+    actioningId.value = null
+  }
+}
+
+async function goNextStage(exchange) {
+  try {
+    actioningId.value = exchange.id
+    await exchangeAPI.nextStage(exchange.id)
+    ElMessage.success('已进入下一阶段')
+    await loadExchanges()
+  } catch (e) {
+    ElMessage.error(e.message || '操作失败')
+  } finally {
+    actioningId.value = null
+  }
+}
+
 async function confirmExchange(exchange) {
   try {
-    confirmingId.value = exchange.id
+    actioningId.value = exchange.id
     await exchangeAPI.confirmExchange(exchange.id)
     ElMessage.success('确认成功')
     await loadExchanges()
   } catch (e) {
-    ElMessage.error('确认失败')
+    ElMessage.error(e.message || '确认失败')
   } finally {
-    confirmingId.value = null
+    actioningId.value = null
   }
 }
 
@@ -263,26 +363,44 @@ async function submitReview() {
   gap: 24px;
 }
 
-.exchange-tabs {
+.stage-filter {
   display: flex;
-  gap: 16px;
+  gap: 8px;
   margin-bottom: 24px;
-  border-bottom: 2px solid #eee;
+  flex-wrap: wrap;
+  background: #f5f5f5;
+  padding: 8px;
+  border-radius: 12px;
 }
 
-.tab {
-  padding: 12px 24px;
+.filter-tab {
+  padding: 10px 20px;
   cursor: pointer;
   font-weight: 500;
-  color: #999;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -2px;
+  color: #666;
+  border-radius: 8px;
   transition: all 0.2s;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
-.tab.active {
-  color: #667eea;
-  border-bottom-color: #667eea;
+.filter-tab:hover {
+  background: #e8e8e8;
+}
+
+.filter-tab.active {
+  background: #667eea;
+  color: white;
+}
+
+.tab-name {
+  font-size: 14px;
+}
+
+.tab-count {
+  font-size: 13px;
+  opacity: 0.8;
 }
 
 .exchange-list {
@@ -328,14 +446,102 @@ async function submitReview() {
   font-size: 14px;
 }
 
-.exchange-status.pending {
+.exchange-status.pending_accept {
   background: #fff7e6;
   color: #fa8c16;
+}
+
+.exchange-status.scheduling {
+  background: #e6f7ff;
+  color: #1890ff;
+}
+
+.exchange-status.learning {
+  background: #f9f0ff;
+  color: #722ed1;
+}
+
+.exchange-status.pending_confirm {
+  background: #fff0f6;
+  color: #eb2f96;
 }
 
 .exchange-status.completed {
   background: #f6ffed;
   color: #52c41a;
+}
+
+.progress-bar {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 24px;
+  padding: 0 10px;
+}
+
+.progress-line {
+  position: absolute;
+  top: 14px;
+  left: 30px;
+  right: 30px;
+  height: 3px;
+  background: #e0e0e0;
+  z-index: 0;
+}
+
+.progress-fill {
+  height: 100%;
+  background: #667eea;
+  transition: width 0.3s ease;
+  border-radius: 2px;
+}
+
+.progress-step {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 1;
+}
+
+.step-dot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #e0e0e0;
+  color: #999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  font-size: 14px;
+  margin-bottom: 6px;
+  transition: all 0.3s;
+}
+
+.progress-step.done .step-dot {
+  background: #667eea;
+  color: white;
+}
+
+.progress-step.current .step-dot {
+  background: #667eea;
+  color: white;
+  box-shadow: 0 0 0 4px rgba(102, 126, 234, 0.3);
+}
+
+.step-label {
+  font-size: 12px;
+  color: #999;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.progress-step.done .step-label,
+.progress-step.current .step-label {
+  color: #667eea;
+  font-weight: 500;
 }
 
 .exchange-skills {
@@ -358,6 +564,24 @@ async function submitReview() {
   font-size: 13px;
   color: #666;
   font-weight: 500;
+}
+
+.skill-tag {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.skill-tag.skill-teach {
+  background: #e6f7ff;
+  color: #1890ff;
+}
+
+.skill-tag.skill-learn {
+  background: #f6ffed;
+  color: #52c41a;
 }
 
 .exchange-footer {

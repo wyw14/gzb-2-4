@@ -282,6 +282,15 @@ app.get('/api/conversations', authMiddleware, (req, res) => {
   res.json(conversations);
 });
 
+const EXCHANGE_STATUSES = ['pending_accept', 'scheduling', 'learning', 'pending_confirm', 'completed'];
+
+const STATUS_FLOW = {
+  pending_accept: 'scheduling',
+  scheduling: 'learning',
+  learning: 'pending_confirm',
+  pending_confirm: 'completed'
+};
+
 app.post('/api/exchanges', authMiddleware, (req, res) => {
   const { partnerId, skills } = req.body;
 
@@ -293,18 +302,142 @@ app.post('/api/exchanges', authMiddleware, (req, res) => {
   }
 
   const exchanges = readJson('exchanges.json');
+  const activeExchange = exchanges.find(e =>
+    (e.initiatorId === req.user.id && e.partnerId === partnerId) ||
+    (e.initiatorId === partnerId && e.partnerId === req.user.id)
+  );
+  if (activeExchange && activeExchange.status !== 'completed') {
+    return res.status(400).json({ error: '你们之间已有进行中的交换' });
+  }
+
   const newExchange = {
     id: uuidv4(),
     initiatorId: req.user.id,
     partnerId: req.body.partnerId,
     skills: req.body.skills,
-    status: 'pending',
+    status: 'pending_accept',
     createdAt: new Date().toISOString(),
-    confirmedBy: []
+    confirmedBy: [],
+    stageTimestamps: {
+      pending_accept: new Date().toISOString()
+    }
   };
   exchanges.push(newExchange);
   writeJson('exchanges.json', exchanges);
   res.json(newExchange);
+});
+
+app.get('/api/exchanges/current/:partnerId', authMiddleware, (req, res) => {
+  const exchanges = readJson('exchanges.json');
+  const { partnerId } = req.params;
+  const myId = req.user.id;
+
+  const exchange = exchanges.find(e =>
+    ((e.initiatorId === myId && e.partnerId === partnerId) ||
+    (e.initiatorId === partnerId && e.partnerId === myId)) &&
+    e.status !== 'completed'
+  );
+
+  if (!exchange) {
+    return res.status(404).json({ error: '没有进行中的交换' });
+  }
+  res.json(exchange);
+});
+
+app.put('/api/exchanges/:id/accept', authMiddleware, (req, res) => {
+  const exchanges = readJson('exchanges.json');
+  const index = exchanges.findIndex(e => e.id === req.params.id);
+  if (index === -1) {
+    return res.status(404).json({ error: '交换不存在' });
+  }
+
+  const exchange = exchanges[index];
+  if (exchange.partnerId !== req.user.id) {
+    return res.status(403).json({ error: '只有被邀请方可以接受交换' });
+  }
+  if (exchange.status !== 'pending_accept') {
+    return res.status(400).json({ error: '当前状态不允许此操作' });
+  }
+
+  exchange.status = 'scheduling';
+  exchange.stageTimestamps = exchange.stageTimestamps || {};
+  exchange.stageTimestamps.scheduling = new Date().toISOString();
+
+  exchanges[index] = exchange;
+  writeJson('exchanges.json', exchanges);
+  res.json(exchange);
+});
+
+app.put('/api/exchanges/:id/reject', authMiddleware, (req, res) => {
+  const exchanges = readJson('exchanges.json');
+  const index = exchanges.findIndex(e => e.id === req.params.id);
+  if (index === -1) {
+    return res.status(404).json({ error: '交换不存在' });
+  }
+
+  const exchange = exchanges[index];
+  if (exchange.partnerId !== req.user.id) {
+    return res.status(403).json({ error: '只有被邀请方可以拒绝交换' });
+  }
+  if (exchange.status !== 'pending_accept') {
+    return res.status(400).json({ error: '当前状态不允许此操作' });
+  }
+
+  exchanges.splice(index, 1);
+  writeJson('exchanges.json', exchanges);
+  res.json({ success: true, message: '已拒绝交换' });
+});
+
+app.put('/api/exchanges/:id/next-stage', authMiddleware, (req, res) => {
+  const exchanges = readJson('exchanges.json');
+  const index = exchanges.findIndex(e => e.id === req.params.id);
+  if (index === -1) {
+    return res.status(404).json({ error: '交换不存在' });
+  }
+
+  const exchange = exchanges[index];
+  if (exchange.initiatorId !== req.user.id && exchange.partnerId !== req.user.id) {
+    return res.status(403).json({ error: '无权限操作此交换' });
+  }
+
+  const nextStatus = STATUS_FLOW[exchange.status];
+  if (!nextStatus) {
+    return res.status(400).json({ error: '已经是最终状态' });
+  }
+
+  if (exchange.status === 'pending_confirm') {
+    if (!exchange.confirmedBy) {
+      exchange.confirmedBy = [];
+    }
+    if (!exchange.confirmedBy.includes(req.user.id)) {
+      exchange.confirmedBy.push(req.user.id);
+    }
+
+    if (exchange.confirmedBy.length >= 2) {
+      exchange.status = 'completed';
+      exchange.completedAt = new Date().toISOString();
+      exchange.stageTimestamps = exchange.stageTimestamps || {};
+      exchange.stageTimestamps.completed = new Date().toISOString();
+
+      const users = readJson('users.json');
+      [exchange.initiatorId, exchange.partnerId].forEach(userId => {
+        const userIndex = users.findIndex(u => u.id === userId);
+        if (userIndex !== -1) {
+          users[userIndex].exchangeCount = (users[userIndex].exchangeCount || 0) + 1;
+          users[userIndex].skillPoints = (users[userIndex].skillPoints || 0) + 50;
+        }
+      });
+      writeJson('users.json', users);
+    }
+  } else {
+    exchange.status = nextStatus;
+    exchange.stageTimestamps = exchange.stageTimestamps || {};
+    exchange.stageTimestamps[nextStatus] = new Date().toISOString();
+  }
+
+  exchanges[index] = exchange;
+  writeJson('exchanges.json', exchanges);
+  res.json(exchange);
 });
 
 app.put('/api/exchanges/:id/confirm', authMiddleware, (req, res) => {
@@ -315,13 +448,22 @@ app.put('/api/exchanges/:id/confirm', authMiddleware, (req, res) => {
   }
 
   const exchange = exchanges[index];
+  if (exchange.status !== 'pending_confirm' && exchange.status !== 'completed') {
+    return res.status(400).json({ error: '当前状态不可确认' });
+  }
+
+  if (!exchange.confirmedBy) {
+    exchange.confirmedBy = [];
+  }
   if (!exchange.confirmedBy.includes(req.user.id)) {
     exchange.confirmedBy.push(req.user.id);
   }
 
-  if (exchange.confirmedBy.length >= 2) {
+  if (exchange.confirmedBy.length >= 2 && exchange.status !== 'completed') {
     exchange.status = 'completed';
     exchange.completedAt = new Date().toISOString();
+    exchange.stageTimestamps = exchange.stageTimestamps || {};
+    exchange.stageTimestamps.completed = new Date().toISOString();
 
     const users = readJson('users.json');
     [exchange.initiatorId, exchange.partnerId].forEach(userId => {
@@ -341,9 +483,16 @@ app.put('/api/exchanges/:id/confirm', authMiddleware, (req, res) => {
 
 app.get('/api/exchanges', authMiddleware, (req, res) => {
   const exchanges = readJson('exchanges.json');
-  const myExchanges = exchanges.filter(e =>
+  const { status } = req.query;
+  let myExchanges = exchanges.filter(e =>
     e.initiatorId === req.user.id || e.partnerId === req.user.id
   );
+
+  if (status) {
+    const statuses = status.split(',');
+    myExchanges = myExchanges.filter(e => statuses.includes(e.status));
+  }
+
   res.json(myExchanges);
 });
 

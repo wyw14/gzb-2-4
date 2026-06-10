@@ -54,9 +54,13 @@ export const messageAPI = {
 }
 
 export const exchangeAPI = {
-  getExchanges: () => api.get('/exchanges'),
+  getExchanges: (params) => api.get('/exchanges', { params }),
   createExchange: (data) => api.post('/exchanges', data),
-  confirmExchange: (id) => api.put(`/exchanges/${id}/confirm`)
+  confirmExchange: (id) => api.put(`/exchanges/${id}/confirm`),
+  acceptExchange: (id) => api.put(`/exchanges/${id}/accept`),
+  rejectExchange: (id) => api.put(`/exchanges/${id}/reject`),
+  nextStage: (id) => api.put(`/exchanges/${id}/next-stage`),
+  getCurrentExchange: (partnerId) => api.get(`/exchanges/current/${partnerId}`)
 }
 
 export const reviewAPI = {
