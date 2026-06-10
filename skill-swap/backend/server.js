@@ -400,40 +400,22 @@ app.put('/api/exchanges/:id/next-stage', authMiddleware, (req, res) => {
     return res.status(403).json({ error: '无权限操作此交换' });
   }
 
+  if (exchange.status === 'pending_accept') {
+    return res.status(400).json({ error: '待接受状态请使用接受接口' });
+  }
+
   const nextStatus = STATUS_FLOW[exchange.status];
   if (!nextStatus) {
     return res.status(400).json({ error: '已经是最终状态' });
   }
 
   if (exchange.status === 'pending_confirm') {
-    if (!exchange.confirmedBy) {
-      exchange.confirmedBy = [];
-    }
-    if (!exchange.confirmedBy.includes(req.user.id)) {
-      exchange.confirmedBy.push(req.user.id);
-    }
-
-    if (exchange.confirmedBy.length >= 2) {
-      exchange.status = 'completed';
-      exchange.completedAt = new Date().toISOString();
-      exchange.stageTimestamps = exchange.stageTimestamps || {};
-      exchange.stageTimestamps.completed = new Date().toISOString();
-
-      const users = readJson('users.json');
-      [exchange.initiatorId, exchange.partnerId].forEach(userId => {
-        const userIndex = users.findIndex(u => u.id === userId);
-        if (userIndex !== -1) {
-          users[userIndex].exchangeCount = (users[userIndex].exchangeCount || 0) + 1;
-          users[userIndex].skillPoints = (users[userIndex].skillPoints || 0) + 50;
-        }
-      });
-      writeJson('users.json', users);
-    }
-  } else {
-    exchange.status = nextStatus;
-    exchange.stageTimestamps = exchange.stageTimestamps || {};
-    exchange.stageTimestamps[nextStatus] = new Date().toISOString();
+    return res.status(400).json({ error: '待双方确认状态请使用确认完成接口' });
   }
+
+  exchange.status = nextStatus;
+  exchange.stageTimestamps = exchange.stageTimestamps || {};
+  exchange.stageTimestamps[nextStatus] = new Date().toISOString();
 
   exchanges[index] = exchange;
   writeJson('exchanges.json', exchanges);
@@ -448,6 +430,10 @@ app.put('/api/exchanges/:id/confirm', authMiddleware, (req, res) => {
   }
 
   const exchange = exchanges[index];
+  if (exchange.initiatorId !== req.user.id && exchange.partnerId !== req.user.id) {
+    return res.status(403).json({ error: '只有交换双方可以确认完成' });
+  }
+
   if (exchange.status !== 'pending_confirm' && exchange.status !== 'completed') {
     return res.status(400).json({ error: '当前状态不可确认' });
   }
@@ -455,9 +441,13 @@ app.put('/api/exchanges/:id/confirm', authMiddleware, (req, res) => {
   if (!exchange.confirmedBy) {
     exchange.confirmedBy = [];
   }
-  if (!exchange.confirmedBy.includes(req.user.id)) {
-    exchange.confirmedBy.push(req.user.id);
+  if (exchange.confirmedBy.includes(req.user.id)) {
+    exchanges[index] = exchange;
+    writeJson('exchanges.json', exchanges);
+    return res.json(exchange);
   }
+
+  exchange.confirmedBy.push(req.user.id);
 
   if (exchange.confirmedBy.length >= 2 && exchange.status !== 'completed') {
     exchange.status = 'completed';
